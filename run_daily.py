@@ -66,7 +66,7 @@ def main():
     stores = yaml.safe_load((ROOT / "stores.yaml").read_text())["stores"]
     results = {}
     if stores:
-        results.update(scrape.run(stores))
+        results.update(scrape.run(stores, resume=True))  # continues if re-run the same day
     apps = app_scrape.load_apps()
     if apps:
         results.update(app_scrape.run(apps))

@@ -167,7 +167,10 @@ BROWSER_CHANNEL = "msedge"  # real Edge (installed with Windows); plain Playwrig
 
 
 def is_challenge(page):
-    t = page.title()
+    try:
+        t = page.title()
+    except Exception:  # mid-navigation
+        return True
     return "Just a moment" in t or "Attention Required" in t
 
 
@@ -208,16 +211,22 @@ DEFAULT_SKIP = ["apple", "electronics", "toys-collectibles", "apparel", "station
 
 def next_state(page):
     """Talabat grocery pages embed their data in __NEXT_DATA__ -> props.pageProps.initialState."""
-    nd = page.query_selector("script#__NEXT_DATA__")
-    if not nd:
-        return None
-    try:
-        return json.loads(nd.inner_text())["props"]["pageProps"]["initialState"]
+    try:  # the page can navigate again while we read it (client-side redirect), so never let this raise
+        nd = page.query_selector("script#__NEXT_DATA__")
+        return json.loads(nd.inner_text())["props"]["pageProps"]["initialState"] if nd else None
     except Exception:
         return None
 
 
-def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay):
+def done_today(day, store_name):
+    """(category, subcategory) pairs already saved today, for --resume."""
+    from sqlalchemy import text
+    with db.engine().begin() as c:
+        return {tuple(r) for r in c.execute(text(
+            "SELECT DISTINCT category, page_category FROM prices WHERE day=:d AND store=:s"), dict(d=day, s=store_name))}
+
+
+def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay, resume=False):
     """Walk every grocery subcategory of a Talabat store, page by page (20 items per page)."""
     platform, store_name, url = store["platform"], store["name"], store["url"]
     parts = urlparse(url)
@@ -236,49 +245,66 @@ def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay):
     print(f"  {len(targets)} subcategories in {len({t[0] for t in targets})} categories "
           f"(skipping {', '.join(sorted(skip)) or 'none'})")
 
-    seen, loads = set(), 0
+    if resume:
+        done = done_today(day, store_name)
+        before = len(targets)
+        targets = [t for t in targets if (t[0], t[1]) not in done]
+        print(f"  --resume: {before - len(targets)} subcategories already collected today, {len(targets)} to go")
+
+    seen, loads, failed = set(), 0, []
     for n, (top, sub, path) in enumerate(targets, 1):
         page_no, page_count, got = 1, 1, 0
-        while page_no <= page_count:
-            if loads >= max_pages:
-                print(f"  stopped at --max-pages {max_pages}")
-                return len(seen)
-            purl = f"{path}?{query}&page={page_no}" if query else f"{path}?page={page_no}"
-            time.sleep(delay + random.uniform(0, delay))  # be polite
-            state = None
-            for attempt in range(2):
-                page.goto(purl, wait_until="domcontentloaded", timeout=60000)
-                loads += 1
-                if not wait_for_challenge(page):
-                    raise RuntimeError("blocked by Cloudflare mid-run")
-                state = next_state(page)
-                if state and state.get("itemsData"):
-                    break
-                page.wait_for_timeout(5000)
-            items_data = (state or {}).get("itemsData") or {}
-            items = items_data.get("items") or []
-            page_count = items_data.get("pageCount") or 1
-            if debug:
-                DEBUG_DIR.mkdir(exist_ok=True)
-                (DEBUG_DIR / f"{store_name}_{n:03d}_{page_no}.json").write_text(json.dumps(state)[:5_000_000])
-
-            now = dt.datetime.now().isoformat(timespec="seconds")
-            out = []
-            for it in items:
-                r = normalise(it, sub)
-                if not r["name"] or r["price"] is None:
-                    continue
-                r["category"] = top
-                out.append(dict(r, day=day, platform=platform, store=store_name, url=purl, scraped_at=now))
-                seen.add(r["product_id"])
-            db.save_prices(out)
-            got += len(out)
-            page_no += 1
+        try:
+            while page_no <= page_count:
+                if loads >= max_pages:
+                    print(f"  stopped at --max-pages {max_pages}")
+                    return len(seen)
+                purl = f"{path}?{query}&page={page_no}" if query else f"{path}?page={page_no}"
+                time.sleep(delay + random.uniform(0, delay))  # be polite
+                state = None
+                for attempt in range(2):
+                    page.goto(purl, wait_until="domcontentloaded", timeout=60000)
+                    loads += 1
+                    if not wait_for_challenge(page):
+                        raise RuntimeError("blocked by Cloudflare mid-run")
+                    state = next_state(page)
+                    if state and state.get("itemsData"):
+                        break
+                    page.wait_for_timeout(5000)
+                items_data = (state or {}).get("itemsData") or {}
+                items = items_data.get("items") or []
+                page_count = items_data.get("pageCount") or 1
+                if debug:
+                    DEBUG_DIR.mkdir(exist_ok=True)
+                    (DEBUG_DIR / f"{store_name}_{n:03d}_{page_no}.json").write_text(json.dumps(state)[:5_000_000])
+    
+                now = dt.datetime.now().isoformat(timespec="seconds")
+                out = []
+                for it in items:
+                    r = normalise(it, sub)
+                    if not r["name"] or r["price"] is None:
+                        continue
+                    r["category"] = top
+                    out.append(dict(r, day=day, platform=platform, store=store_name, url=purl, scraped_at=now))
+                    seen.add(r["product_id"])
+                db.save_prices(out)
+                got += len(out)
+                page_no += 1
+        except RuntimeError as e:
+            if "Cloudflare" in str(e):
+                raise
+            failed.append(sub); print(f"  ! {top} / {sub} skipped: {e}"); continue
+        except Exception as e:  # one bad subcategory should not lose the rest of the store
+            failed.append(sub); print(f"  ! {top} / {sub} skipped: {str(e)[:150]}"); continue
         print(f"  [{n}/{len(targets)}] {top} / {sub}: {got} products ({page_count} pages)")
+    if failed:
+        print(f"  {len(failed)} subcategories failed: {', '.join(failed)} (re-run with --resume to retry)")
+        if len(failed) > len(targets) / 3:
+            raise RuntimeError(f"{len(failed)} of {len(targets)} subcategories failed")
     return len(seen)
 
 
-def scrape_store(ctx, store, day, debug, max_pages, delay):
+def scrape_store(ctx, store, day, debug, max_pages, delay, resume=False):
     platform, store_name, url = store["platform"], store["name"], store["url"]
     captured = []
 
@@ -306,7 +332,7 @@ def scrape_store(ctx, store, day, debug, max_pages, delay):
     state = next_state(page)
     if state and state.get("categories"):
         try:
-            return scrape_talabat_tree(page, store, state["categories"], day, debug, max_pages, delay)
+            return scrape_talabat_tree(page, store, state["categories"], day, debug, max_pages, delay, resume)
         finally:
             page.close()
 
@@ -365,15 +391,18 @@ def main():
     ap.add_argument("--headed", action="store_true", help=argparse.SUPPRESS)  # old flag; headed is now default
     ap.add_argument("--max-pages", type=int, default=5000, help="cap on page loads per store (for testing)")
     ap.add_argument("--delay", type=float, default=2.5, help="seconds between page loads")
+    ap.add_argument("--resume", action="store_true",
+                    help="skip subcategories already collected today (after a crash)")
     a = ap.parse_args()
 
     if a.setup:
         return setup_area()
     stores = yaml.safe_load(Path(a.stores).read_text())["stores"]
-    return run(stores, debug=a.debug, headed=not a.headless, max_pages=a.max_pages, delay=a.delay)
+    return run(stores, debug=a.debug, headed=not a.headless, max_pages=a.max_pages, delay=a.delay,
+               resume=a.resume)
 
 
-def run(stores, debug=False, headed=True, max_pages=5000, delay=2.5):
+def run(stores, debug=False, headed=True, max_pages=5000, delay=2.5, resume=False):
     """Scrape every store; returns {store_name: product_count or error string}."""
     from playwright.sync_api import sync_playwright
     day = dt.date.today().isoformat()
@@ -382,7 +411,7 @@ def run(stores, debug=False, headed=True, max_pages=5000, delay=2.5):
         ctx = open_context(p, headed)
         for s in stores:
             try:
-                n = scrape_store(ctx, s, day, debug, max_pages, delay)
+                n = scrape_store(ctx, s, day, debug, max_pages, delay, resume)
                 db.log_run(day, s["platform"], s["name"], n, "ok" if n else "empty")
                 results[s["name"]] = n
                 print(f"  => {n} rows")
