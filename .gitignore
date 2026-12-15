@@ -1,0 +1,12 @@
+.env
+*.db
+debug/
+.venv/
+__pycache__/
+*.log
+.streamlit/secrets.toml
+browser-profile/
+apks/
+.mitm-venv/
+capture/
+exports/

@@ -1,0 +1,59 @@
+# Mobile-app platforms. Captured on 16 Dec 2026 with mitmproxy on the Android emulator.
+# Secret values (tokens, keys) live in .env and are referred to as ${NAME}.
+# kind: picks the reader in app_scrape.py written for that app's API.
+apps:
+  - platform: Circle
+    store: circle-kuwait
+    kind: circle
+    enabled: true
+    api: https://api.trycircle.com/circle-app/api
+    root_category: 3891          # parent of all top-level categories
+    headers:
+      a: "${CIRCLE_TOKEN}"       # app token; same on every request. If Circle starts returning 401, re-capture it.
+      device-id: "${CIRCLE_DEVICE_ID}"
+      version: "1.30"
+      cid: "1"
+      platform: android
+      app-version: "8032"
+      app-version_name: "8032"
+      locale: en
+      vertical-id: "1"
+      location-lat: "29.3743"    # location the app was set to during capture
+      location-long: "47.9876"
+      user-agent: okhttp/5.2.1
+    skip_categories:             # not groceries, or promo lists that repeat items from other categories
+      - Electronics
+      - Toys & Games
+      - Stationery
+      - Mobile Accessories
+      - Winter Deals
+      - Imported For You
+      - New On Circle
+
+  - platform: Fiz
+    store: fiz-app
+    kind: fiz
+    enabled: true
+    api: https://api.fizapp.io
+    headers:
+      x-api-key: "${FIZ_API_KEY}"   # app key; no login needed
+      x-app-version: "17.0.6"
+      x-os: android
+      x-os-version: "34"
+      accept-language: en
+      accept: application/json
+      user-agent: okhttp/4.9.2
+    skip_categories:             # promo lists first in the app's menu (items also appear in real categories)
+      - New
+      - Discounts & Promos
+      - Outdoor Season
+      - Lunch Box
+      - Imports
+      - Stationery & Games
+
+  # Ninja signs a fresh token for every request inside the app (valid 5 minutes), so its
+  # API cannot be replayed from a script without extracting the app's signing key, which
+  # we don't do. See HANDOFF.md for the planned alternative.
+  - platform: Ninja
+    store: ninja-kuwait
+    enabled: false

@@ -1,0 +1,13 @@
+# Grocery stores only (no restaurants). One entry per store page on talabat.com.
+# To add a store: open talabat.com/kuwait -> Groceries -> pick the store (choose
+# your area first), then copy the URL of the store's main page here.
+# Use the same area for every store so prices are comparable.
+stores:
+  # Fiz is collected from its own app instead (apps.yaml), which needs no area setup here.
+  # - platform: Fiz
+  #   name: fiz-qortuba
+  #   url: https://www.talabat.com/kuwait/grocery/793402/fiz-qortuba
+
+  - platform: Talabat Mart
+    name: talabat-mart-salmiya
+    url: https://www.talabat.com/kuwait/grocery/38292/salmiya?aid=9
