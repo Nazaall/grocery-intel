@@ -16,13 +16,19 @@ BASELINE = ROOT / "baseline.csv"
 st.set_page_config(page_title="Kuwait grocery pricing", layout="wide")
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=300, show_spinner="Loading prices from the database...")
 def load():
+    import sys, time
+    url = db.database_url()
+    where = url.split("@")[-1].split("?")[0] if "@" in url else url.split("///")[-1]  # no password
+    print(f"[dashboard] loading prices from {where}", file=sys.stderr, flush=True)
+    t0 = time.time()
     # url and scraped_at are not shown; leaving them out makes the online load much smaller
     df = db.read_prices([c for c in db.COLS if c not in ("url", "scraped_at")])
     df["day"] = pd.to_datetime(df["day"])
     df["cat"] = df["category"].fillna(df["page_category"]).fillna("other").str.title()
     df["on_sale"] = df["original_price"].notna() & (df["discount_pct"] > 0)
+    print(f"[dashboard] {len(df):,} rows in {time.time() - t0:.1f}s", file=sys.stderr, flush=True)
     return df
 
 

@@ -43,7 +43,9 @@ _engine = None
 def engine():
     global _engine
     if _engine is None:
-        _engine = create_engine(database_url(), pool_pre_ping=True)
+        url = database_url()
+        args = {"connect_timeout": 15} if url.startswith("postgresql") else {}
+        _engine = create_engine(url, pool_pre_ping=True, connect_args=args)
         with _engine.begin() as c:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
