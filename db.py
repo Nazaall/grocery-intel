@@ -98,8 +98,9 @@ def log_run(day, platform, store, products, status, message=""):
                        f=dt.datetime.now().isoformat(timespec="seconds")))
 
 
-def read_prices():
-    return pd.read_sql("SELECT * FROM prices", engine())
+def read_prices(columns=None):
+    cols = ", ".join(columns) if columns else "*"
+    return pd.read_sql(f"SELECT {cols} FROM prices", engine())
 
 
 def read_runs():

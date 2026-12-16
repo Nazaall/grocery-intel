@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -17,11 +18,41 @@ st.set_page_config(page_title="Kuwait grocery pricing", layout="wide")
 
 @st.cache_data(ttl=300)
 def load():
-    df = db.read_prices()
+    # url and scraped_at are not shown; leaving them out makes the online load much smaller
+    df = db.read_prices([c for c in db.COLS if c not in ("url", "scraped_at")])
     df["day"] = pd.to_datetime(df["day"])
     df["cat"] = df["category"].fillna(df["page_category"]).fillna("other").str.title()
     df["on_sale"] = df["original_price"].notna() & (df["discount_pct"] > 0)
     return df
+
+
+@st.cache_data(ttl=3600, show_spinner="Matching products across platforms...")
+def match_platforms(today, base_pf, thr):
+    """Price of each base-platform product on every other platform: same barcode first,
+    then the closest name (batched, multi-core) for products without a barcode match."""
+    left = today[today.platform == base_pf]
+    out = pd.DataFrame({"cat": left.cat.values, "name": left.name.values, base_pf: left.price.values})
+    lk = left.name.map(norm_name).tolist()
+    lb = pd.Series(left["barcode"].values if "barcode" in left else [None] * len(left))
+    for pf in sorted(set(today.platform) - {base_pf}):
+        right = today[today.platform == pf]
+        price = np.full(len(left), np.nan)
+        if "barcode" in right:
+            by_code = right.dropna(subset=["barcode"]).drop_duplicates("barcode").set_index("barcode").price
+            if len(by_code):
+                price = np.array(lb.map(by_code), dtype=float)  # writable copy
+        todo = np.where(np.isnan(price))[0]
+        if len(todo) and len(right):
+            rk, rp = right.name.map(norm_name).tolist(), right.price.to_numpy(dtype=float)
+            for s0 in range(0, len(todo), 2000):
+                idx = todo[s0:s0 + 2000]
+                sc = process.cdist([lk[i] for i in idx], rk, scorer=fuzz.token_sort_ratio,
+                                   score_cutoff=thr, dtype=np.uint8, workers=-1)
+                best = sc.argmax(axis=1)
+                ok = sc[np.arange(len(idx)), best] >= thr
+                price[idx[ok]] = rp[best[ok]]
+        out[pf] = price
+    return out
 
 
 def norm_name(s):
@@ -64,10 +95,10 @@ tabs = st.tabs(["Today's deals", "All products", "Categories", "Discount behavio
 with tabs[0]:
     st.subheader("New discounts today")
     st.dataframe(new.sort_values("discount_pct", ascending=False)[
-        ["platform", "cat", "name", "price", "original_price", "discount_pct"]], use_container_width=True, hide_index=True)
+        ["platform", "cat", "name", "price", "original_price", "discount_pct"]], width="stretch", hide_index=True)
     st.subheader("All discounts today")
     st.dataframe(today[today.on_sale].sort_values("discount_pct", ascending=False)[
-        ["platform", "cat", "name", "price", "original_price", "discount_pct"]], use_container_width=True, hide_index=True)
+        ["platform", "cat", "name", "price", "original_price", "discount_pct"]], width="stretch", hide_index=True)
 
 # 1b ── full catalogue, category by category
 with tabs[1]:
@@ -91,13 +122,13 @@ with tabs[1]:
         if view.startswith("List"):
             show = t[["cat", "platform", "name", "brand", "size", "price", "original_price", "discount_pct", "in_stock"]]
             st.caption(f"{len(show)} products")
-            st.dataframe(show.sort_values(["cat", "name", "platform"]), use_container_width=True, hide_index=True,
+            st.dataframe(show.sort_values(["cat", "name", "platform"]), width="stretch", hide_index=True,
                          height=min(900, 40 + 35 * len(show)))
         else:
             piv = t.assign(k=t.name.map(norm_name)).pivot_table(
                 index=["cat", "name"], columns="platform", values="price", aggfunc="min").reset_index()
             st.caption(f"{len(piv)} products · exact-name match only — use 'Compare platforms' for fuzzy matching")
-            st.dataframe(piv, use_container_width=True, hide_index=True, height=min(900, 40 + 35 * len(piv)))
+            st.dataframe(piv, width="stretch", hide_index=True, height=min(900, 40 + 35 * len(piv)))
         st.download_button("Download as CSV", t.to_csv(index=False).encode(), f"products_{pick}.csv", "text/csv")
 
 # 2 ── categories
@@ -109,9 +140,9 @@ with tabs[2]:
     st.markdown("**Where each platform discounts** — share of item-days on sale, by category")
     fig = px.density_heatmap(g, x="platform", y="cat", z="share_on_sale", histfunc="avg",
                              color_continuous_scale="Blues", text_auto=".0%", height=max(400, 28 * g.cat.nunique()))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.dataframe(g.sort_values(["platform", "share_on_sale"], ascending=[True, False]),
-                 use_container_width=True, hide_index=True)
+                 width="stretch", hide_index=True)
 
 # 3 ── discount behaviour per product
 with tabs[3]:
@@ -123,14 +154,14 @@ with tabs[3]:
     min_days = st.slider("Only products seen on at least N days", 1, max(1, len(days)), min(7, len(days)))
     p = p[p.days_seen >= min_days]
     st.markdown("**Always on sale** (≥90% of days) — the 'original price' is probably not real; the sale price *is* the price")
-    st.dataframe(p[p.sale_frequency >= 0.9].sort_values("max_depth", ascending=False), use_container_width=True, hide_index=True)
+    st.dataframe(p[p.sale_frequency >= 0.9].sort_values("max_depth", ascending=False), width="stretch", hide_index=True)
     st.markdown("**Rotating promos** (on sale 10–60% of days) — real, temporary campaigns")
     st.dataframe(p[p.sale_frequency.between(0.1, 0.6)].sort_values("sale_frequency", ascending=False),
-                 use_container_width=True, hide_index=True)
+                 width="stretch", hide_index=True)
     st.markdown("**Discount activity over time**")
     ts = df.groupby(["day", "platform"]).on_sale.mean().reset_index()
     st.plotly_chart(px.line(ts, x="day", y="on_sale", color="platform", labels={"on_sale": "share of items on sale"}),
-                    use_container_width=True)
+                    width="stretch")
 
 # 4 ── cross-platform price comparison
 with tabs[4]:
@@ -139,27 +170,17 @@ with tabs[4]:
     else:
         thr = st.slider("Name-match strictness", 70, 100, 88)
         base_pf = st.selectbox("Match products against", sorted(today.platform.unique()))
-        left = today[today.platform == base_pf].copy()
-        left["k"] = left.name.map(norm_name)
-        out = left[["cat", "name", "k", "price"]].rename(columns={"price": base_pf})
-        for pf in sorted(set(today.platform) - {base_pf}):
-            right = today[today.platform == pf]
-            keys = right.name.map(norm_name).tolist()
-            prices = right.price.tolist()
-            def m(k):
-                r = process.extractOne(k, keys, scorer=fuzz.token_sort_ratio, score_cutoff=thr)
-                return prices[r[2]] if r else None
-            out[pf] = out.k.map(m)
-        pcols = [c for c in out.columns if c not in ("cat", "name", "k")]
+        out = match_platforms(today, base_pf, thr)
+        pcols = [c for c in out.columns if c not in ("cat", "name")]
         out = out.dropna(subset=pcols, thresh=2)
         out["cheapest"] = out[pcols].idxmin(axis=1)
         out["spread_%"] = ((out[pcols].max(axis=1) - out[pcols].min(axis=1)) / out[pcols].min(axis=1) * 100).round(1)
         st.caption(f"{len(out)} matched products. Check matches by eye — fuzzy names can pair wrong sizes.")
         st.markdown("**Who is cheapest, by category**")
-        st.dataframe(pd.crosstab(out.cat, out.cheapest), use_container_width=True)
+        st.dataframe(pd.crosstab(out.cat, out.cheapest), width="stretch")
         st.markdown("**Price spread by category** — low spread = competitive (thin margin); high spread = pricing room")
-        st.dataframe(out.groupby("cat")["spread_%"].median().sort_values().rename("median spread %"), use_container_width=True)
-        st.dataframe(out.drop(columns="k").sort_values("spread_%", ascending=False), use_container_width=True, hide_index=True)
+        st.dataframe(out.groupby("cat")["spread_%"].median().sort_values().rename("median spread %"), width="stretch")
+        st.dataframe(out.sort_values("spread_%", ascending=False), width="stretch", hide_index=True)
 
 # 5 ── margin proxy vs your cost baseline
 with tabs[5]:
@@ -184,9 +205,9 @@ with tabs[5]:
             t["markup_%"] = ((t.price - t.baseline) / t.baseline * 100).round(1)
             st.markdown("**Average markup by category**")
             st.plotly_chart(px.bar(t.groupby(["cat", "platform"])["markup_%"].mean().reset_index(),
-                                   x="cat", y="markup_%", color="platform", barmode="group"), use_container_width=True)
+                                   x="cat", y="markup_%", color="platform", barmode="group"), width="stretch")
             st.markdown("**Below baseline — likely sold at a loss (loss leaders)**")
             st.dataframe(t[t["markup_%"] < 0][["platform", "cat", "name", "price", "baseline", "markup_%", "discount_pct"]]
-                         .sort_values("markup_%"), use_container_width=True, hide_index=True)
+                         .sort_values("markup_%"), width="stretch", hide_index=True)
             st.dataframe(t[["platform", "cat", "name", "price", "baseline", "markup_%"]].sort_values("markup_%", ascending=False),
-                         use_container_width=True, hide_index=True)
+                         width="stretch", hide_index=True)
