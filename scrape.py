@@ -118,7 +118,17 @@ def normalise(raw, page_category):
         "discount_pct": round((old - price) / old * 100, 1) if old else 0.0,
         "in_stock": in_stock,
         "size": m.group(0) if m else None,
+        "barcode": barcode_of(raw),
     }
+
+
+def barcode_of(raw):
+    """Talabat lists the GTIN among its unlabelled item attributes (a 14-digit, zero-padded number)."""
+    for a in raw.get("attributes") or []:
+        v = str(a.get("value") or "")
+        if re.fullmatch(r"\d{8,14}", v) and v.lstrip("0"):
+            return v.lstrip("0")
+    return None
 
 
 def extract_from_dom(page, page_category):

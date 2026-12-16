@@ -65,6 +65,10 @@ CREATE TABLE IF NOT EXISTS prices (
     discount_pct REAL, in_stock INTEGER, size TEXT, url TEXT, scraped_at TEXT, barcode TEXT,
     PRIMARY KEY (day, platform, store, product_id)
 );
+CREATE TABLE IF NOT EXISTS matches (
+    day TEXT, platform_a TEXT, platform_b TEXT, product_a TEXT, product_b TEXT, method TEXT, score INTEGER
+);
+CREATE INDEX IF NOT EXISTS matches_day ON matches (day);
 CREATE TABLE IF NOT EXISTS runs (
     day TEXT, platform TEXT, store TEXT, products INTEGER, status TEXT, message TEXT,
     finished_at TEXT

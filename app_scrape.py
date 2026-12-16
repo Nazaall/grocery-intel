@@ -150,7 +150,12 @@ def scrape_fiz(app, day, debug, delay):
     return len(seen)
 
 
-ADAPTERS = {"circle": scrape_circle, "fiz": scrape_fiz}
+def scrape_ninja(app, day, debug, delay):
+    import ninja_scrape  # drives the emulator; see that file
+    return ninja_scrape.scrape_ninja(app, day, debug, delay)
+
+
+ADAPTERS = {"circle": scrape_circle, "fiz": scrape_fiz, "ninja": scrape_ninja}
 
 
 def scrape_app(app, day, debug, delay):

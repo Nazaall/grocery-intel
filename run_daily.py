@@ -72,6 +72,11 @@ def main():
     apps = app_scrape.load_apps()
     if apps:
         results.update(app_scrape.run(apps))
+    try:  # pair up the same products across platforms for the dashboard
+        import matching
+        matching.run()
+    except Exception as e:
+        results["matching"] = f"error: {e}"
     problems = health(results)
     summary = ", ".join(f"{k}: {v}" for k, v in results.items())
     if problems:

@@ -26,39 +26,7 @@ NAVY = "1F3A5F"
 GREY = "F2F4F7"
 PLATFORMS = ["Talabat Mart", "Circle", "Fiz"]
 
-# Platform category name -> shared group. First matching rule wins (order matters).
-RULES = [
-    (("nut", "dates"), "Snacks, Sweets & Nuts"),
-    (("baby", "kids"), "Baby"),
-    (("pet",), "Pets"),
-    (("pharma",), "Pharmacy"),
-    (("clean", "laundry", "home", "household", "disposable", "tissue"), "Cleaning & Household"),
-    (("beauty", "care", "perfume", "deodorant", "shave", "hair", "oral", "feminine", "skin"), "Personal Care & Beauty"),
-    (("fruit", "veg"), "Fruits & Vegetables"),
-    (("meat", "poultry", "seafood", "chicken"), "Meat, Poultry & Seafood"),
-    (("dairy", "cheese", "egg", "milk"), "Dairy, Eggs & Cheese"),
-    (("bakery", "bread"), "Bakery"),
-    (("deli", "ready to eat", "ready-to-eat", "ready to cook"), "Deli & Ready Meals"),
-    (("ice cream", "frozen"), "Frozen & Ice Cream"),
-    (("water", "beverage", "juice", "soft drink", "drink"), "Beverages & Water"),
-    (("coffee", "tea"), "Coffee & Tea"),
-    (("snack", "confection", "chocolate", "sweet", "candy", "candies"), "Snacks, Sweets & Nuts"),
-    (("cook", "baking", "canned", "jarred", "rice", "pasta", "grain", "condiment", "sauce", "spice",
-      "breakfast", "cereal", "spread"), "Pantry"),
-    (("organic", "health", "protein", "diet"), "Health & Organic"),
-]
-GROUPS = ["Fruits & Vegetables", "Meat, Poultry & Seafood", "Dairy, Eggs & Cheese", "Bakery",
-          "Deli & Ready Meals", "Frozen & Ice Cream", "Beverages & Water", "Coffee & Tea",
-          "Snacks, Sweets & Nuts", "Pantry", "Health & Organic", "Baby", "Personal Care & Beauty",
-          "Cleaning & Household", "Pets", "Pharmacy", "Other"]
-
-
-def group_of(cat):
-    c = (cat or "").lower()
-    for keys, g in RULES:
-        if any(k in c for k in keys):
-            return g
-    return "Other"
+from categories import GROUPS, RULES, group_of  # noqa: E402  (shared with the dashboard)
 
 
 # ---------- styling helpers ----------

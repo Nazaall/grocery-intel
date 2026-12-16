@@ -51,9 +51,16 @@ apps:
       - Imports
       - Stationery & Games
 
-  # Ninja signs a fresh token for every request inside the app (valid 5 minutes), so its
-  # API cannot be replayed from a script without extracting the app's signing key, which
-  # we don't do. See HANDOFF.md for the planned alternative.
+  # Ninja signs every API request inside the app, so it is not called directly. Instead
+  # ninja_scrape.py runs the app on the emulator behind mitmproxy and opens each category
+  # with the app's own deep link; the app's responses are recorded (ninja_addon.py).
   - platform: Ninja
+    kind: ninja
     store: ninja-kuwait
-    enabled: false
+    store_id: "202759"
+    avd: Capture_API_34
+    package: com.ananinja.lava
+    headless: false        # true = run the emulator without a window
+    keep_emulator: false   # true = leave it running after the daily run
+    root_slug_prefix: "kw-"
+    skip_categories: [Toys & Stationery, Electronics, Family Sized Packs]
