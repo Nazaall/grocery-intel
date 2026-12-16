@@ -62,6 +62,8 @@ def alert(text):
 
 
 def main():
+    import sys
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # the log is not UTF-8 by default on Windows
     db._load_env()
     stores = yaml.safe_load((ROOT / "stores.yaml").read_text())["stores"]
     results = {}

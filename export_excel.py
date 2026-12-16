@@ -123,7 +123,7 @@ def build(day=None, out=None):
     df = df[df.category.notna()]
     day = day or df.day.max()
     df = df[df.day == day].copy()
-    df["group"] = df.category.map(group_of)
+    df["group"] = [group_of(p if c == "Imports" else c) for c, p in zip(df.category, df.page_category)]
     df["platform"] = pd.Categorical(df.platform, PLATFORMS + sorted(set(df.platform) - set(PLATFORMS)))
     df = df.sort_values(["platform", "group", "category", "name"])
     platforms = [p for p in df.platform.cat.categories if (df.platform == p).any()]

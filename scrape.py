@@ -205,8 +205,10 @@ def setup_area():
 
 
 # Top-level Talabat categories that are not groceries. Override per store with skip_categories in stores.yaml.
-DEFAULT_SKIP = ["apple", "electronics", "toys-collectibles", "apparel", "stationery",
-                "imports"]  # "imports" is a curated mix of items already listed in other categories
+DEFAULT_SKIP = ["apple", "electronics", "toys-collectibles", "apparel", "stationery"]
+# Curated categories that repeat products listed elsewhere: walked last, and only products
+# not already saved today under a regular category are added (so their real category is kept).
+EXTRA_CATEGORIES = {"imports"}
 
 
 def next_state(page):
@@ -226,6 +228,13 @@ def done_today(day, store_name):
             "SELECT DISTINCT category, page_category FROM prices WHERE day=:d AND store=:s"), dict(d=day, s=store_name))}
 
 
+def saved_ids(day, store_name):
+    from sqlalchemy import text
+    with db.engine().begin() as c:
+        return {r[0] for r in c.execute(text(
+            "SELECT product_id FROM prices WHERE day=:d AND store=:s"), dict(d=day, s=store_name))}
+
+
 def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay, resume=False):
     """Walk every grocery subcategory of a Talabat store, page by page (20 items per page)."""
     platform, store_name, url = store["platform"], store["name"], store["url"]
@@ -235,6 +244,8 @@ def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay, r
     skip = set(store.get("skip_categories", DEFAULT_SKIP))
 
     targets = []  # (top name, sub name, sub url)
+    categories = sorted(categories, key=lambda t: t["slug"] in EXTRA_CATEGORIES)  # extras last
+    extra_names = {t["name"] for t in categories if t["slug"] in EXTRA_CATEGORIES}
     for top in categories:
         if top["slug"] in skip:
             continue
@@ -279,12 +290,15 @@ def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay, r
                     (DEBUG_DIR / f"{store_name}_{n:03d}_{page_no}.json").write_text(json.dumps(state)[:5_000_000])
     
                 now = dt.datetime.now().isoformat(timespec="seconds")
+                known = saved_ids(day, store_name) if top in extra_names else set()
                 out = []
                 for it in items:
                     r = normalise(it, sub)
                     if not r["name"] or r["price"] is None:
                         continue
                     r["category"] = top
+                    if r["product_id"] in known:
+                        continue
                     out.append(dict(r, day=day, platform=platform, store=store_name, url=purl, scraped_at=now))
                     seen.add(r["product_id"])
                 db.save_prices(out)
@@ -296,12 +310,12 @@ def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay, r
             failed.append(sub); print(f"  ! {top} / {sub} skipped: {e}"); continue
         except Exception as e:  # one bad subcategory should not lose the rest of the store
             failed.append(sub); print(f"  ! {top} / {sub} skipped: {str(e)[:150]}"); continue
-        print(f"  [{n}/{len(targets)}] {top} / {sub}: {got} products ({page_count} pages)")
+        print(f"  [{n}/{len(targets)}] {top} / {sub}: {got} {'new ' if top in extra_names else ''}products ({page_count} pages)")
     if failed:
         print(f"  {len(failed)} subcategories failed: {', '.join(failed)} (re-run with --resume to retry)")
         if len(failed) > len(targets) / 3:
             raise RuntimeError(f"{len(failed)} of {len(targets)} subcategories failed")
-    return len(seen)
+    return len(saved_ids(day, store_name))  # whole day, including parts saved by an earlier run
 
 
 def scrape_store(ctx, store, day, debug, max_pages, delay, resume=False):
