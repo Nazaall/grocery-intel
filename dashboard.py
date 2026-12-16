@@ -14,20 +14,22 @@ import matching
 from categories import GROUPS, PLATFORM_COLORS, PLATFORM_ORDER, group_of
 
 ROOT = Path(__file__).parent
-TEXT, MUTED, LINE = "#191919", "#666666", "#e9e9e9"
+# Colours come from Streamlit's theme (inherit), so light and dark mode both work.
+TEXT, MUTED, LINE = "inherit", "inherit", "rgba(128, 128, 128, 0.28)"
 TOL = 0.0005  # prices within half a fils count as the same
 
 st.set_page_config(page_title="Kuwait grocery prices", layout="wide")
 st.markdown(f"""<style>
 .block-container {{max-width: 1180px; padding-top: 2rem}}
 table.brief {{width:100%; border-collapse:collapse; font-size:0.95rem; margin-bottom:0.5rem}}
-table.brief th {{text-align:left; color:{MUTED}; font-weight:500; font-size:0.8rem; padding:6px 10px;
+table.brief th {{text-align:left; color:inherit; opacity:0.65; font-weight:500; font-size:0.8rem; padding:6px 10px;
                  border-bottom:1px solid {LINE}}}
 table.brief td {{padding:7px 10px; border-bottom:1px solid {LINE}; color:{TEXT}; vertical-align:top}}
 table.brief td.num {{text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap}}
 .card {{border:1px solid {LINE}; border-radius:10px; padding:14px 16px; height:100%}}
 .card .big {{font-size:1.7rem; font-weight:650; color:{TEXT}; line-height:1.2}}
-.card .lbl {{color:{MUTED}; font-size:0.8rem}}
+.card .lbl {{opacity:0.65; font-size:0.8rem}}
+.muted {{opacity:0.65}}
 .card .small {{color:{TEXT}; font-size:0.9rem; margin-top:8px}}
 </style>""", unsafe_allow_html=True)
 
@@ -88,7 +90,7 @@ def compare(today, m):
 
 def dot(p):
     return (f"<span style='color:{PLATFORM_COLORS.get(p, '#888')}'>●</span>&nbsp;"
-            f"<span style='color:{TEXT}'>{escape(p)}</span>")
+            f"<span>{escape(p)}</span>")
 
 
 def html_table(header, rows, num_cols=()):
@@ -158,7 +160,7 @@ with brief:
             continue
         s = pg.loc[g].dropna().sort_values()
         rows.append([escape(g), f"{n_g[g]:,}", dot(s.index[0]),
-                     " &nbsp;&nbsp; ".join(f"{dot(p)} <span style='color:{MUTED}'>+{v:.0f}%</span>"
+                     " &nbsp;&nbsp; ".join(f"{dot(p)} <span class='muted'>+{v:.0f}%</span>"
                                            for p, v in s.iloc[1:].items())])
     html_table(["Category", "Products compared", "Cheapest", "The others: how much dearer on average"], rows,
                num_cols=(1,))
