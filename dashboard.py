@@ -110,6 +110,18 @@ def compare(today, m):
     return wide, plats
 
 
+
+@st.cache_data(ttl=600, show_spinner="Loading our product list...")
+def load_plan():
+    """Our planned range (plan_products) and the apps' prices for it (plan_matches, latest day)."""
+    eng = db.engine()
+    try:
+        plan = pd.read_sql("SELECT * FROM plan_products", eng)
+        m = pd.read_sql("SELECT * FROM plan_matches WHERE day = (SELECT MAX(day) FROM plan_matches)", eng)
+    except Exception:
+        return None, None
+    return plan, m
+
 def dot(p):
     return (f"<span style='color:{PLATFORM_COLORS.get(p, '#888')}'>●</span>&nbsp;"
             f"<span>{escape(p)}</span>")
@@ -155,7 +167,8 @@ if _age >= 2:
     st.warning(f"These prices are {_age} days old: the daily collection hasn't run since "
                f"{latest:%d %B}. It runs on the laptop, which needs to be on.")
 
-brief, products, deals, catalog = st.tabs(["Daily brief", "Compare products", "Offers", "All products"])
+brief, ourlist, products, deals, catalog = st.tabs(
+    ["Daily brief", "Our product list", "Compare products", "Offers", "All products"])
 
 # ================================================================ daily brief
 with brief:
@@ -236,6 +249,112 @@ with brief:
             "- *Above the lowest price*: for each product, how much more a platform charges than the cheapest "
             "platform selling it, averaged over the products it sells.\n"
             "- *On offer*: the platform shows a crossed-out original price.")
+
+# ================================================================ our product list
+with ourlist:
+    plan, pm = load_plan()
+    if plan is None or plan.empty:
+        st.info("No product list loaded yet. Run `python plan_match.py --import Dayli_products.xlsx`.")
+    else:
+        pplats = [p for p in PLATFORM_ORDER if p in set(pm.platform)]
+        wide = pm.pivot_table(index="plan_id", columns="platform", values="price", aggfunc="min").reindex(columns=pplats)
+        t = plan.set_index("plan_id").join(wide)
+        t["n_apps"] = t[pplats].notna().sum(axis=1)
+        vs = t[pplats].div(t.typical_price, axis=0).sub(1).mul(100)   # % vs our hypermarket typical price
+        app_lo = t[pplats].min(axis=1)
+        t["cheapest_app"] = [", ".join(p for p in pplats if pd.notna(r[p]) and r[p] <= lo + TOL) if pd.notna(lo) else ""
+                             for (_, r), lo in zip(t.iterrows(), app_lo)]
+        t["best_vs_typ"] = (app_lo / t.typical_price - 1) * 100
+        found = int((t.n_apps > 0).sum())
+        pm_day = pd.to_datetime(pm.day.max())
+
+        st.subheader("How the apps price the products on our list")
+        st.markdown(f"**{found:,} of our {len(t):,} products** are sold on at least one app "
+                    f"({(t.n_apps == len(pplats)).sum():,} on all {len(pplats)}). "
+                    f"Below, each app's price is compared with the **typical hypermarket price** in our list "
+                    f"(Lulu, Sultan, City, Grand).")
+        cols = st.columns(len(pplats))
+        med = vs.median()
+        for c, p in zip(cols, sorted(pplats, key=lambda x: med[x])):
+            n = int(t[p].notna().sum())
+            below = (t[p] < t.lowest_price - TOL)[t[p].notna()].mean()
+            sign = "+" if med[p] >= 0 else ""
+            c.markdown(f"""<div class='card'>
+                <div style='font-weight:600;margin:2px 0 8px'>{dot(p)}</div>
+                <div class='big'>{sign}{med[p]:.0f}%</div>
+                <div class='lbl'>vs hypermarket typical price (median)</div>
+                <div class='small'>Sells <b>{n:,}</b> of our products ({n / len(t):.0%})</div>
+                <div class='small'>Cheaper than the cheapest hypermarket on <b>{below:.0%}</b> of them</div>
+                </div>""", unsafe_allow_html=True)
+
+        st.subheader("By category")
+        st.caption("Median difference from the hypermarket typical price, for our products each app sells. "
+                   "Lower is cheaper.")
+        rows = []
+        for cat, g in t.groupby("category"):
+            v = vs.loc[g.index]
+            cells = []
+            for p in pplats:
+                k = v[p].notna().sum()
+                cells.append(f"{v[p].median():+.0f}% <span class='muted'>({k})</span>" if k else "–")
+            best = v.median().idxmin() if v.notna().any().any() else None
+            rows.append([escape(cat), f"{len(g):,}", f"{(g.n_apps > 0).sum():,}",
+                         dot(best) if best else "–", *cells])
+        html_table(["Category", "Our products", "On any app", "Cheapest app", *[dot(p) for p in pplats]], rows,
+                   num_cols=tuple(range(1, 3)) + tuple(range(4, 4 + len(pplats))))
+
+        st.subheader("Product by product")
+        c1, c2, c3, c4 = st.columns([1.8, 1.2, 1, 1.6])
+        q = c1.text_input("Search our list", key="pl_q", placeholder="e.g. almarai laban, pampers")
+        cg = c2.selectbox("Category", ["All categories"] + sorted(t.category.dropna().unique()), key="pl_c")
+        stg = c3.selectbox("Stage", ["All", *sorted(t.stage.dropna().unique())], key="pl_s")
+        show = c4.selectbox("Show", ["All our products", "Sold on at least one app", "Not on any app",
+                                     "An app is cheaper than every hypermarket",
+                                     *[f"Sold on {p}" for p in pplats]], key="pl_show")
+        v = t
+        for w in q.split():
+            v = v[v["product"].str.contains(w, case=False, na=False, regex=False)]
+        if cg != "All categories":
+            v = v[v.category == cg]
+        if stg != "All":
+            v = v[v.stage == stg]
+        if show == "Sold on at least one app":
+            v = v[v.n_apps > 0]
+        elif show == "Not on any app":
+            v = v[v.n_apps == 0]
+        elif show.startswith("An app is cheaper"):
+            v = v[v[pplats].min(axis=1) < v.lowest_price - TOL]
+        elif show.startswith("Sold on "):
+            v = v[v[show.removeprefix("Sold on ")].notna()]
+        st.caption(f"{len(v):,} products · app prices from {pm_day:%d %B %Y} · prices in KD · blank = that app "
+                   "doesn't sell it · fruit & veg are per kg (or per bunch) and approximate: the app's median "
+                   "price for that item")
+        out = v.reset_index()[["product", "category", "stage", "typical_price", "lowest_price", "lowest_at",
+                               *pplats, "cheapest_app", "best_vs_typ"]]
+        st.dataframe(out, hide_index=True, width="stretch", height=560, column_config={
+            "product": st.column_config.TextColumn("Product", width="large"), "category": "Category",
+            "stage": "Stage",
+            "typical_price": st.column_config.NumberColumn("Hypermarket typical", format="%.3f"),
+            "lowest_price": st.column_config.NumberColumn("Hypermarket lowest", format="%.3f"),
+            "lowest_at": "Lowest at",
+            **{p: st.column_config.NumberColumn(p, format="%.3f") for p in pplats},
+            "cheapest_app": "Cheapest app",
+            "best_vs_typ": st.column_config.NumberColumn("Cheapest app vs typical", format="%+.0f%%")})
+        st.download_button("Download this list (CSV)", out.to_csv(index=False).encode("utf-8-sig"),
+                           f"our-products-vs-apps-{pm_day:%Y-%m-%d}.csv", "text/csv")
+
+        with st.expander("Check what a product was matched to"):
+            pick = st.selectbox("Product", v["product"].tolist()[:2000], key="pl_pick", index=None,
+                                placeholder="Choose a product from the list above")
+            if pick:
+                pid = v.index[v["product"] == pick][0]
+                d = pm[pm.plan_id == pid].copy()
+                d["how"] = d.method.map({"barcode": "Same barcode", "name": "Same name and size",
+                                         "produce": "Median of matching fruit & veg items"})
+                st.dataframe(d[["platform", "name", "price", "how"]], hide_index=True, width="stretch",
+                             column_config={"platform": "App", "name": "App's product",
+                                            "price": st.column_config.NumberColumn("Price", format="%.3f"),
+                                            "how": "Matched by"})
 
 # ================================================================ compare products
 with products:

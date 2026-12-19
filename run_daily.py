@@ -112,6 +112,11 @@ def main():
         matching.run()
     except Exception as e:
         results["matching"] = f"error: {e}"
+    try:  # our own product plan vs the apps
+        import plan_match
+        plan_match.run()
+    except Exception as e:
+        results["plan matching"] = f"error: {e}"
     problems = health(results)
     summary = ", ".join(f"{k}: {v}" for k, v in results.items())
     if problems:
