@@ -87,7 +87,7 @@ def load_matches(day):
 
 @st.cache_data(ttl=600, show_spinner="Comparing prices...")
 def compare(today, m):
-    """One row per real-world product sold on 2+ platforms, with each platform's price."""
+    """One row per real-world product (matched across platforms), with each platform's price."""
     parent = {}
 
     def find(x):
@@ -107,7 +107,7 @@ def compare(today, m):
              .groupby("cluster").agg(product=("name", "first"), group=("group", "first")))
     wide = meta.join(wide)
     wide["n"] = wide[plats].notna().sum(axis=1)
-    return wide[wide.n >= 2].copy(), plats
+    return wide, plats
 
 
 def dot(p):
@@ -133,7 +133,8 @@ _plats_per_day = df.groupby("day").platform.nunique()
 latest = _plats_per_day[_plats_per_day == _plats_per_day.max()].index.max()  # skip a day still being collected
 day_str = latest.date().isoformat()
 today = df[df.day == latest]
-shared, plats = compare(today[["platform", "product_id", "name", "group", "price"]], load_matches(day_str))
+everything, plats = compare(today[["platform", "product_id", "name", "group", "price"]], load_matches(day_str))
+shared = everything[everything.n >= 2].copy()  # sold on 2+ platforms
 if shared.empty:
     st.warning("No products matched across platforms yet.")
     st.stop()
@@ -299,31 +300,74 @@ with deals:
 # ================================================================ all products
 with catalog:
     all_plats = [p for p in PLATFORM_ORDER if p in set(df.platform)]
-    c1, c2, c3, c4 = st.columns([1, 1.2, 1.8, 0.8])
-    pl = c1.selectbox("Platform", all_plats, key="cat_pl")
-    own = df[df.platform == pl]
-    _n = own.groupby("day").product_id.nunique()
-    pday = _n[_n >= 0.5 * _n.max()].index.max()  # this platform's latest full collection (not one mid-run)
-    cat = own[own.day == pday].drop_duplicates("product_id")
-    gc = c2.selectbox("Category", ["All categories"] + [g for g in GROUPS if g in set(cat.group)], key="cat_g")
-    qq = c3.text_input("Search", placeholder="name or brand", key="cat_q")
-    only_sale = c4.toggle("On offer only", key="cat_s")
-    if gc != "All categories":
-        cat = cat[cat.group == gc]
-    for word in qq.split():
-        cat = cat[(cat["name"].str.contains(word, case=False, na=False, regex=False))
-                  | cat["brand"].fillna("").str.contains(word, case=False, regex=False)]
-    if only_sale:
-        cat = cat[cat.on_sale]
-    cat = cat.sort_values(["group", "cat", "name"])
-    st.caption(f"{len(cat):,} products · {pl} · collected {pday:%d %B %Y} · prices in KD")
-    cols = ["group", "cat", "name", "brand", "size", "price", "original_price", "discount_pct", "barcode"]
-    st.dataframe(cat[cols], hide_index=True, width="stretch", height=600, column_config={
-        "group": "Category", "cat": f"{pl} category",
-        "name": st.column_config.TextColumn("Product", width="large"), "brand": "Brand", "size": "Size",
-        "price": st.column_config.NumberColumn("Price", format="%.3f"),
-        "original_price": st.column_config.NumberColumn("Was", format="%.3f"),
-        "discount_pct": st.column_config.NumberColumn("Discount", format="%.0f%%"),
-        "barcode": "Barcode"})
-    st.download_button(f"Download {pl} list (CSV)", cat[cols].to_csv(index=False).encode("utf-8-sig"),
-                       f"{pl.lower().replace(' ', '-')}-{pday:%Y-%m-%d}.csv", "text/csv")
+    sel = st.multiselect("Platforms", all_plats, default=all_plats[:1], key="cat_pl",
+                         help="Pick one platform for its full list, or several to compare prices side by side.")
+    if not sel:
+        st.info("Pick at least one platform.")
+    elif len(sel) == 1:  # ---- one platform: its full list
+        pl = sel[0]
+        own = df[df.platform == pl]
+        _n = own.groupby("day").product_id.nunique()
+        pday = _n[_n >= 0.5 * _n.max()].index.max()  # this platform's latest full collection (not one mid-run)
+        cat = own[own.day == pday].drop_duplicates("product_id")
+        c2, c3, c4 = st.columns([1.2, 1.8, 0.8])
+        gc = c2.selectbox("Category", ["All categories"] + [g for g in GROUPS if g in set(cat.group)], key="cat_g")
+        qq = c3.text_input("Search", placeholder="name or brand", key="cat_q")
+        only_sale = c4.toggle("On offer only", key="cat_s")
+        if gc != "All categories":
+            cat = cat[cat.group == gc]
+        for word in qq.split():
+            cat = cat[(cat["name"].str.contains(word, case=False, na=False, regex=False))
+                      | cat["brand"].fillna("").str.contains(word, case=False, regex=False)]
+        if only_sale:
+            cat = cat[cat.on_sale]
+        cat = cat.sort_values(["group", "cat", "name"])
+        st.caption(f"{len(cat):,} products · {pl} · collected {pday:%d %B %Y} · prices in KD")
+        cols = ["group", "cat", "name", "brand", "size", "price", "original_price", "discount_pct", "barcode"]
+        st.dataframe(cat[cols], hide_index=True, width="stretch", height=600, column_config={
+            "group": "Category", "cat": f"{pl} category",
+            "name": st.column_config.TextColumn("Product", width="large"), "brand": "Brand", "size": "Size",
+            "price": st.column_config.NumberColumn("Price", format="%.3f"),
+            "original_price": st.column_config.NumberColumn("Was", format="%.3f"),
+            "discount_pct": st.column_config.NumberColumn("Discount", format="%.0f%%"),
+            "barcode": "Barcode"})
+        st.download_button(f"Download {pl} list (CSV)", cat[cols].to_csv(index=False).encode("utf-8-sig"),
+                           f"{pl.lower().replace(' ', '-')}-{pday:%Y-%m-%d}.csv", "text/csv")
+    else:  # ---- several platforms: one row per product, a price column per platform
+        sp = [p for p in plats if p in sel]
+        w = everything[everything[sp].notna().any(axis=1)].copy()
+        w["avail"] = w[sp].notna().sum(axis=1)
+        c2, c3, c4 = st.columns([1.2, 1.8, 1.4])
+        gc = c2.selectbox("Category", ["All categories"] + [g for g in GROUPS if g in set(w.group)], key="cmp_g")
+        qq = c3.text_input("Search", placeholder="e.g. nido, pepsi 330ml", key="cmp_q")
+        show = c4.selectbox("Show", [f"Sold on all {len(sp)}", "Sold on 2 or more", "Everything"]
+                            + [f"Only on {p}" for p in sp], key="cmp_show")
+        if gc != "All categories":
+            w = w[w.group == gc]
+        for word in qq.split():
+            w = w[w["product"].str.contains(word, case=False, na=False, regex=False)]
+        if show.startswith("Sold on all"):
+            w = w[w.avail == len(sp)]
+        elif show == "Sold on 2 or more":
+            w = w[w.avail >= 2]
+        elif show.startswith("Only on "):
+            p1 = show.removeprefix("Only on ")
+            w = w[w[p1].notna() & (w.avail == 1)]
+        lo_s = w[sp].min(axis=1)
+        w["cheapest"] = [", ".join(p for p in sp if pd.notna(r[p]) and r[p] <= l + TOL) if r.avail >= 2 else "–"
+                         for (_, r), l in zip(w.iterrows(), lo_s)]
+        w["saving"] = ((w[sp].max(axis=1) - lo_s) / lo_s * 100).where(w.avail >= 2).round(0)
+        w["avail_txt"] = w.avail.astype(str) + f" of {len(sp)}"
+        w = w.sort_values(["group", "product"])
+        st.caption(f"{len(w):,} products · {', '.join(sp)} · {latest:%d %B %Y} · prices in KD · "
+                   "a blank price means that platform doesn't sell it")
+        out = w[["product", "group", *sp, "cheapest", "saving", "avail_txt"]]
+        st.dataframe(out, hide_index=True, width="stretch", height=600, column_config={
+            "product": st.column_config.TextColumn("Product", width="large"), "group": "Category",
+            **{p: st.column_config.NumberColumn(p, format="%.3f") for p in sp},
+            "cheapest": "Cheapest on",
+            "saving": st.column_config.NumberColumn("Dearest vs cheapest", format="+%.0f%%"),
+            "avail_txt": "Sold on"})
+        st.download_button("Download this comparison (CSV)", out.to_csv(index=False).encode("utf-8-sig"),
+                           f"compare-{'-'.join(p.split()[0].lower() for p in sp)}-{latest:%Y-%m-%d}.csv",
+                           "text/csv")
