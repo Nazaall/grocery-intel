@@ -85,7 +85,8 @@ def single_instance():
 
 def main():
     import sys
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # the log is not UTF-8 by default on Windows
+    # the log is not UTF-8 by default on Windows; line buffering so scrape.log shows progress live
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     lock = single_instance()
     if lock is None:
         print(f"{dt.datetime.now():%Y-%m-%d %H:%M} another run is in progress, exiting")
