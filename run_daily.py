@@ -4,6 +4,9 @@ The one command the scheduler runs every day:
 1. scrapes the Talabat stores (stores.yaml) and the apps (apps.yaml)
 2. checks the results against yesterday
 3. sends an alert (Telegram and/or email) if something looks broken
+
+Safe to start many times a day: stores already collected today are skipped
+(use --force to redo them), and a second copy exits while one is running.
 """
 import datetime as dt
 import os
@@ -61,15 +64,46 @@ def alert(text):
             print("email failed:", e)
 
 
+def done_today():
+    """Stores that already finished OK today, so a second trigger the same day skips them."""
+    runs = db.read_runs()
+    ok = runs[(runs.day == dt.date.today().isoformat()) & (runs.status == "ok") & (runs.products > 0)]
+    return set(ok.store)
+
+
+def single_instance():
+    """Hold a lock for the whole run; returns None if another run is already going."""
+    import msvcrt
+    f = open(ROOT / "run_daily.lock", "a+")
+    try:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        f.close()
+        return None
+    return f  # keep it open: the lock is released when the process ends
+
+
 def main():
     import sys
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # the log is not UTF-8 by default on Windows
+    lock = single_instance()
+    if lock is None:
+        print(f"{dt.datetime.now():%Y-%m-%d %H:%M} another run is in progress, exiting")
+        return
     db._load_env()
-    stores = yaml.safe_load((ROOT / "stores.yaml").read_text())["stores"]
+    force = "--force" in sys.argv
+    done = set() if force else done_today()
+    stores = [s for s in yaml.safe_load((ROOT / "stores.yaml").read_text())["stores"] or []
+              if s["name"] not in done]
+    apps = [a for a in app_scrape.load_apps() if a.get("store", a["platform"].lower()) not in done]
+    if not stores and not apps:
+        print(f"{dt.datetime.now():%Y-%m-%d %H:%M} everything already collected today")
+        return
+    print(f"===== {dt.datetime.now():%Y-%m-%d %H:%M} daily run: "
+          f"{', '.join([s['name'] for s in stores] + [a.get('store', a['platform']) for a in apps])}")
     results = {}
     if stores:
         results.update(scrape.run(stores, resume=True))  # continues if re-run the same day
-    apps = app_scrape.load_apps()
     if apps:
         results.update(app_scrape.run(apps))
     try:  # pair up the same products across platforms for the dashboard

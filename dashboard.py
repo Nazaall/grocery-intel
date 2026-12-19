@@ -126,6 +126,10 @@ rank = premium.sort_values().index.tolist()            # cheapest platform first
 st.title("Kuwait grocery prices")
 st.caption(f"Daily brief for {latest:%A %d %B %Y} · Talabat Mart (website), Circle, Fiz and Ninja (apps) · "
            f"{len(shared):,} products sold on two or more platforms compared")
+_age = (pd.Timestamp.now(tz="Asia/Kuwait").normalize().tz_localize(None) - latest.normalize()).days
+if _age >= 2:
+    st.warning(f"These prices are {_age} days old: the daily collection hasn't run since "
+               f"{latest:%d %B}. It runs on the laptop, which needs to be on.")
 
 brief, products, deals = st.tabs(["Daily brief", "Compare products", "Offers"])
 
