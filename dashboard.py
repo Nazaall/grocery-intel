@@ -129,7 +129,8 @@ df = load()
 if df.empty:
     st.error("No prices yet. Run `python run_daily.py` first.")
     st.stop()
-latest = df.day.max()
+_plats_per_day = df.groupby("day").platform.nunique()
+latest = _plats_per_day[_plats_per_day == _plats_per_day.max()].index.max()  # skip a day still being collected
 day_str = latest.date().isoformat()
 today = df[df.day == latest]
 shared, plats = compare(today[["platform", "product_id", "name", "group", "price"]], load_matches(day_str))
@@ -153,7 +154,7 @@ if _age >= 2:
     st.warning(f"These prices are {_age} days old: the daily collection hasn't run since "
                f"{latest:%d %B}. It runs on the laptop, which needs to be on.")
 
-brief, products, deals = st.tabs(["Daily brief", "Compare products", "Offers"])
+brief, products, deals, catalog = st.tabs(["Daily brief", "Compare products", "Offers", "All products"])
 
 # ================================================================ daily brief
 with brief:
@@ -294,3 +295,35 @@ with deals:
                      "discount_pct": st.column_config.NumberColumn("Discount", format="%.0f%%")})
     st.caption("After a few weeks of daily data, this page will also flag products that are always 'on offer' "
                "(likely fake discounts) and rotating promotions.")
+
+# ================================================================ all products
+with catalog:
+    all_plats = [p for p in PLATFORM_ORDER if p in set(df.platform)]
+    c1, c2, c3, c4 = st.columns([1, 1.2, 1.8, 0.8])
+    pl = c1.selectbox("Platform", all_plats, key="cat_pl")
+    own = df[df.platform == pl]
+    _n = own.groupby("day").product_id.nunique()
+    pday = _n[_n >= 0.5 * _n.max()].index.max()  # this platform's latest full collection (not one mid-run)
+    cat = own[own.day == pday].drop_duplicates("product_id")
+    gc = c2.selectbox("Category", ["All categories"] + [g for g in GROUPS if g in set(cat.group)], key="cat_g")
+    qq = c3.text_input("Search", placeholder="name or brand", key="cat_q")
+    only_sale = c4.toggle("On offer only", key="cat_s")
+    if gc != "All categories":
+        cat = cat[cat.group == gc]
+    for word in qq.split():
+        cat = cat[(cat["name"].str.contains(word, case=False, na=False, regex=False))
+                  | cat["brand"].fillna("").str.contains(word, case=False, regex=False)]
+    if only_sale:
+        cat = cat[cat.on_sale]
+    cat = cat.sort_values(["group", "cat", "name"])
+    st.caption(f"{len(cat):,} products · {pl} · collected {pday:%d %B %Y} · prices in KD")
+    cols = ["group", "cat", "name", "brand", "size", "price", "original_price", "discount_pct", "barcode"]
+    st.dataframe(cat[cols], hide_index=True, width="stretch", height=600, column_config={
+        "group": "Category", "cat": f"{pl} category",
+        "name": st.column_config.TextColumn("Product", width="large"), "brand": "Brand", "size": "Size",
+        "price": st.column_config.NumberColumn("Price", format="%.3f"),
+        "original_price": st.column_config.NumberColumn("Was", format="%.3f"),
+        "discount_pct": st.column_config.NumberColumn("Discount", format="%.0f%%"),
+        "barcode": "Barcode"})
+    st.download_button(f"Download {pl} list (CSV)", cat[cols].to_csv(index=False).encode("utf-8-sig"),
+                       f"{pl.lower().replace(' ', '-')}-{pday:%Y-%m-%d}.csv", "text/csv")
