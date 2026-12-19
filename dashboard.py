@@ -34,6 +34,28 @@ table.brief td.num {{text-align:right; font-variant-numeric:tabular-nums; white-
 </style>""", unsafe_allow_html=True)
 
 
+def _password_ok():
+    """If an APP_PASSWORD secret is set, ask for it once per browser session."""
+    try:
+        want = st.secrets.get("APP_PASSWORD")
+    except Exception:  # no secrets file (local run)
+        want = None
+    if not want or st.session_state.get("authed"):
+        return True
+    st.title("Kuwait grocery prices")
+    pw = st.text_input("Password", type="password")
+    if pw and pw == want:
+        st.session_state.authed = True
+        st.rerun()
+    elif pw:
+        st.error("Wrong password")
+    return False
+
+
+if not _password_ok():
+    st.stop()
+
+
 # ---------------------------------------------------------------- data
 
 @st.cache_data(ttl=600, show_spinner="Loading prices...")
