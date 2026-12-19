@@ -10,3 +10,4 @@ apks/
 .mitm-venv/
 capture/
 exports/
+run_daily.lock
