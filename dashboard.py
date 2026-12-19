@@ -375,41 +375,42 @@ with hyper_tab:
         st.info("No hypermarket data loaded yet. Run `python hyper_match.py --import`.")
     else:
         hplats = [p for p in PLATFORM_ORDER if p in set(hm.platform)]
-        HYPERS = ["lulu", "sultan", "city", "grand"]
+        HYPERS = [h for h in ["Lulu", "Sultan", "City", "Grand"] if h in set(hp.store)]
+        mm = hm.merge(hp[["hyper_id", "store", "price", "cost", "group"]].rename(columns={"price": "hprice"}),
+                      on="hyper_id")
+        mm["diff"] = (mm.price / mm.hprice - 1) * 100
+        # category: the hypermarket's own where it maps, else the app's (Sultan has none, Grand often none)
+        if "app_group" in mm:
+            mm["cat"] = mm.group.where(mm.group != "Other", mm.app_group).fillna("Other")
+        else:
+            mm["cat"] = mm.group
+        as_of = hp.groupby("store").as_of.max()
 
-        # ---- 1. premium matrix from our product list (recent prices, all four hypermarkets)
+        # ---- 1. premium matrix: each app vs each hypermarket's full catalogue
         st.subheader("1. How much more do the apps charge than the hypermarkets?")
-        if plan is not None and not plan.empty:
-            pk = plan[plan.unit.isna()].set_index("plan_id")
-            wide = pm[pm.method != "produce"].pivot_table(index="plan_id", columns="platform", values="price",
-                                                           aggfunc="min").reindex(columns=hplats)
-            j = pk.join(wide, how="inner")
-            rows, overall = [], {}
-            for p in hplats:
-                cells = []
-                for hy in HYPERS:
-                    ok = j[p].notna() & j[hy].notna()
-                    d = (j.loc[ok, p] / j.loc[ok, hy] - 1) * 100
-                    cells.append(f"{d.median():+.1f}% <span class='muted'>({ok.sum()})</span>" if ok.sum() else "–")
-                ok = j[p].notna() & j.lowest_price.notna()
-                cheaper = (j.loc[ok, p] < j.loc[ok, "lowest_price"] - TOL).mean()
-                overall[p] = ((j.loc[ok, p] / j.loc[ok, "typical_price"] - 1) * 100).median()
-                rows.append([dot(p), *cells, f"{cheaper:.0%}"])
+        rows, overall = [], {}
+        for p in hplats:
+            g = mm[mm.platform == p]
+            cells = []
+            for hy in HYPERS:
+                d = g[g.store == hy]["diff"]
+                cells.append(f"{d.median():+.1f}% <span class='muted'>({len(d):,})</span>" if len(d) >= 5 else "–")
+            overall[p] = g["diff"].median()
+            rows.append([dot(p), *cells, f"{(g['diff'] < -0.01).mean():.0%}"])
+        if overall:
             hi_p = max(overall, key=overall.get)
             lo_p = min(overall, key=overall.get)
-            st.markdown(f"On the same products, the apps are usually a little dearer than the hypermarkets: "
-                        f"**{lo_p}** is closest to hypermarket prices ({overall[lo_p]:+.1f}% vs the typical "
-                        f"hypermarket price), **{hi_p}** the furthest ({overall[hi_p]:+.1f}%).")
-            html_table(["App", "vs Lulu", "vs Sultan", "vs City", "vs Grand",
-                        "Cheaper than every hypermarket"], rows, num_cols=(1, 2, 3, 4, 5))
-            st.caption("Median difference in price for the same product (same barcode, or same name and size). "
-                       "Number of products compared in brackets. Hypermarket prices from our product list; "
-                       "packaged goods only.")
+            st.markdown(f"On the same products, **{lo_p}** is closest to hypermarket prices "
+                        f"({overall[lo_p]:+.1f}% median), **{hi_p}** the furthest ({overall[hi_p]:+.1f}%).")
+            html_table(["App", *[f"vs {h}" for h in HYPERS], "Cheaper than the hypermarket"], rows,
+                       num_cols=tuple(range(1, 2 + len(HYPERS))))
+            st.caption("Median difference in price for the same product (same barcode, or same name and size), "
+                       "against each store's own website. Number of products compared in brackets. Last column: "
+                       "share of those comparisons where the app is cheaper. Hypermarket prices from "
+                       + ", ".join(f"{h} {pd.to_datetime(as_of[h]):%d %b}" for h in HYPERS) + ".")
 
         # ---- 2. margins
         st.subheader("2. Margin: hypermarket vs online")
-        mm = hm.merge(hp[["hyper_id", "store", "price", "cost", "group"]].rename(columns={"price": "hprice"}),
-                      on="hyper_id")
         mc = mm[mm.cost.notna() & (mm.store == "Lulu")].copy()
         if mc.empty:
             st.info("No wholesale costs matched yet.")
@@ -432,14 +433,13 @@ with hyper_tab:
                     <div class='small'>{len(g):,} products with a known cost</div>
                     </div>""", unsafe_allow_html=True)
             st.caption("Estimate. Costs are wholesale list prices from Sept 2026 (a large hypermarket probably buys "
-                       "cheaper, so its real margin is higher); Lulu prices are from 1 Sept 2026, app prices are "
+                       "cheaper, so its real margin is higher); Lulu prices are from 29 Nov 2026, app prices are "
                        "current. Only products where the wholesale item clearly matched Lulu's are used.")
 
         # ---- 3. by category, full catalogues
         st.subheader("3. Where the apps charge the most over hypermarkets")
-        mm["diff"] = (mm.price / mm.hprice - 1) * 100
         rows = []
-        for grp, g in mm.groupby("group"):
+        for grp, g in mm[mm.cat != "Other"].groupby("cat"):
             if len(g) < 30:
                 continue
             cells = []
@@ -451,9 +451,8 @@ with hyper_tab:
         rows = [r for _, r in sorted(rows, key=lambda x: -x[0])]
         html_table(["Category", "Hypermarket products matched", *[dot(p) for p in hplats], "All apps"],
                    rows, num_cols=tuple(range(1, 3 + len(hplats))))
-        st.caption("Median price difference, app vs hypermarket, on the same product, using the full Lulu and Grand "
-                   "catalogues (prices from 1-3 Sept 2026, so part of the gap may be price changes since). "
-                   "Highest premium first: these are the categories where a cheaper online store stands out most.")
+        st.caption("Median price difference, app vs hypermarket, on the same product, across all four "
+                   "hypermarkets' catalogues. Highest premium first: these are the categories where a cheaper online store stands out most.")
 
         # ---- 4. range overlap
         st.subheader("4. How much of the hypermarket range is online?")
@@ -472,6 +471,7 @@ with hyper_tab:
         st.subheader("5. Product by product")
         w = mm.pivot_table(index="hyper_id", columns="platform", values="price", aggfunc="min").reindex(columns=hplats)
         t = hp.set_index("hyper_id").join(w, how="inner")
+        t["group"] = t.group.where(t.group != "Other", mm.groupby("hyper_id").cat.first())
         lo_app = t[hplats].min(axis=1)
         t["cheapest_app"] = [", ".join(p for p in hplats if pd.notna(r[p]) and r[p] <= lo + TOL)
                              for (_, r), lo in zip(t.iterrows(), lo_app)]
@@ -480,14 +480,14 @@ with hyper_tab:
         t["m_app"] = (1 - t.cost / lo_app) * 100
         c1, c2, c3, c4 = st.columns([1.8, 0.8, 1.2, 1.6])
         q = c1.text_input("Search", key="hv_q", placeholder="e.g. nido, tide, almarai")
-        stv = c2.selectbox("Hypermarket", ["Both", *sorted(t.store.unique())], key="hv_s")
+        stv = c2.selectbox("Hypermarket", ["All", *sorted(t.store.unique())], key="hv_s")
         gv = c3.selectbox("Category", ["All categories", *[g for g in GROUPS if g in set(t.group)]], key="hv_g")
         sv = c4.selectbox("Show", ["All", "Apps cheaper than the hypermarket", "Apps 20%+ dearer",
                                    "Wholesale cost known"], key="hv_show")
         v = t
         for wd in q.split():
             v = v[v["name"].str.contains(wd, case=False, na=False, regex=False)]
-        if stv != "Both":
+        if stv != "All":
             v = v[v.store == stv]
         if gv != "All categories":
             v = v[v.group == gv]

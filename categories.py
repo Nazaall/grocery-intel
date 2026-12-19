@@ -29,7 +29,7 @@ GROUPS = ["Fruits & Vegetables", "Meat, Poultry & Seafood", "Dairy, Eggs & Chees
 
 
 def group_of(cat):
-    c = (cat or "").lower()
+    c = cat.lower() if isinstance(cat, str) else ""
     for keys, g in RULES:
         if any(k in c for k in keys):
             return g
