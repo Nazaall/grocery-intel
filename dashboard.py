@@ -122,6 +122,17 @@ def load_plan():
         return None, None
     return plan, m
 
+
+@st.cache_data(ttl=600, show_spinner="Loading hypermarket prices...")
+def load_hyper():
+    eng = db.engine()
+    try:
+        h = pd.read_sql("SELECT * FROM hyper_products", eng)
+        m = pd.read_sql("SELECT * FROM hyper_matches WHERE day = (SELECT MAX(day) FROM hyper_matches)", eng)
+    except Exception:
+        return None, None
+    return h, m
+
 def dot(p):
     return (f"<span style='color:{PLATFORM_COLORS.get(p, '#888')}'>●</span>&nbsp;"
             f"<span>{escape(p)}</span>")
@@ -167,8 +178,8 @@ if _age >= 2:
     st.warning(f"These prices are {_age} days old: the daily collection hasn't run since "
                f"{latest:%d %B}. It runs on the laptop, which needs to be on.")
 
-brief, ourlist, products, deals, catalog = st.tabs(
-    ["Daily brief", "Our product list", "Compare products", "Offers", "All products"])
+brief, ourlist, hyper_tab, products, deals, catalog = st.tabs(
+    ["Daily brief", "Our product list", "Hypermarket vs online", "Compare products", "Offers", "All products"])
 
 # ================================================================ daily brief
 with brief:
@@ -355,6 +366,153 @@ with ourlist:
                              column_config={"platform": "App", "name": "App's product",
                                             "price": st.column_config.NumberColumn("Price", format="%.3f"),
                                             "how": "Matched by"})
+
+# ================================================================ hypermarket vs online
+with hyper_tab:
+    hp, hm = load_hyper()
+    plan, pm = load_plan()
+    if hp is None or hp.empty:
+        st.info("No hypermarket data loaded yet. Run `python hyper_match.py --import`.")
+    else:
+        hplats = [p for p in PLATFORM_ORDER if p in set(hm.platform)]
+        HYPERS = ["lulu", "sultan", "city", "grand"]
+
+        # ---- 1. premium matrix from our product list (recent prices, all four hypermarkets)
+        st.subheader("1. How much more do the apps charge than the hypermarkets?")
+        if plan is not None and not plan.empty:
+            pk = plan[plan.unit.isna()].set_index("plan_id")
+            wide = pm[pm.method != "produce"].pivot_table(index="plan_id", columns="platform", values="price",
+                                                           aggfunc="min").reindex(columns=hplats)
+            j = pk.join(wide, how="inner")
+            rows, overall = [], {}
+            for p in hplats:
+                cells = []
+                for hy in HYPERS:
+                    ok = j[p].notna() & j[hy].notna()
+                    d = (j.loc[ok, p] / j.loc[ok, hy] - 1) * 100
+                    cells.append(f"{d.median():+.1f}% <span class='muted'>({ok.sum()})</span>" if ok.sum() else "–")
+                ok = j[p].notna() & j.lowest_price.notna()
+                cheaper = (j.loc[ok, p] < j.loc[ok, "lowest_price"] - TOL).mean()
+                overall[p] = ((j.loc[ok, p] / j.loc[ok, "typical_price"] - 1) * 100).median()
+                rows.append([dot(p), *cells, f"{cheaper:.0%}"])
+            hi_p = max(overall, key=overall.get)
+            lo_p = min(overall, key=overall.get)
+            st.markdown(f"On the same products, the apps are usually a little dearer than the hypermarkets: "
+                        f"**{lo_p}** is closest to hypermarket prices ({overall[lo_p]:+.1f}% vs the typical "
+                        f"hypermarket price), **{hi_p}** the furthest ({overall[hi_p]:+.1f}%).")
+            html_table(["App", "vs Lulu", "vs Sultan", "vs City", "vs Grand",
+                        "Cheaper than every hypermarket"], rows, num_cols=(1, 2, 3, 4, 5))
+            st.caption("Median difference in price for the same product (same barcode, or same name and size). "
+                       "Number of products compared in brackets. Hypermarket prices from our product list; "
+                       "packaged goods only.")
+
+        # ---- 2. margins
+        st.subheader("2. Margin: hypermarket vs online")
+        mm = hm.merge(hp[["hyper_id", "store", "price", "cost", "group"]].rename(columns={"price": "hprice"}),
+                      on="hyper_id")
+        mc = mm[mm.cost.notna() & (mm.store == "Lulu")].copy()
+        if mc.empty:
+            st.info("No wholesale costs matched yet.")
+        else:
+            mc["m_hyper"] = (1 - mc.cost / mc.hprice) * 100
+            mc["m_app"] = (1 - mc.cost / mc.price) * 100
+            st.markdown("Using **wholesale prices** (SAF Kuwait / Al Aqeelah) as the cost, this is the gross margin "
+                        "Lulu makes on a product and what each app makes on the **same** product:")
+            cols = st.columns(len(hplats))
+            for c, p in zip(cols, hplats):
+                g = mc[mc.platform == p]
+                if g.empty:
+                    continue
+                mh, ma = g.m_hyper.median(), g.m_app.median()
+                c.markdown(f"""<div class='card'>
+                    <div style='font-weight:600;margin:2px 0 8px'>{dot(p)}</div>
+                    <div class='big'>{ma:.0f}% <span style='font-size:1rem;font-weight:500' class='muted'>vs {mh:.0f}%</span></div>
+                    <div class='lbl'>app margin vs Lulu margin (median)</div>
+                    <div class='small'><b>{ma - mh:+.0f} points</b> more margin online</div>
+                    <div class='small'>{len(g):,} products with a known cost</div>
+                    </div>""", unsafe_allow_html=True)
+            st.caption("Estimate. Costs are wholesale list prices from Sept 2026 (a large hypermarket probably buys "
+                       "cheaper, so its real margin is higher); Lulu prices are from 1 Sept 2026, app prices are "
+                       "current. Only products where the wholesale item clearly matched Lulu's are used.")
+
+        # ---- 3. by category, full catalogues
+        st.subheader("3. Where the apps charge the most over hypermarkets")
+        mm["diff"] = (mm.price / mm.hprice - 1) * 100
+        rows = []
+        for grp, g in mm.groupby("group"):
+            if len(g) < 30:
+                continue
+            cells = []
+            for p in hplats:
+                d = g[g.platform == p]["diff"]
+                cells.append(f"{d.median():+.0f}% <span class='muted'>({len(d)})</span>" if len(d) >= 5 else "–")
+            rows.append((g["diff"].median(), [escape(grp), f"{g.hyper_id.nunique():,}", *cells,
+                                               f"{g['diff'].median():+.0f}%"]))
+        rows = [r for _, r in sorted(rows, key=lambda x: -x[0])]
+        html_table(["Category", "Hypermarket products matched", *[dot(p) for p in hplats], "All apps"],
+                   rows, num_cols=tuple(range(1, 3 + len(hplats))))
+        st.caption("Median price difference, app vs hypermarket, on the same product, using the full Lulu and Grand "
+                   "catalogues (prices from 1-3 Sept 2026, so part of the gap may be price changes since). "
+                   "Highest premium first: these are the categories where a cheaper online store stands out most.")
+
+        # ---- 4. range overlap
+        st.subheader("4. How much of the hypermarket range is online?")
+        rows = []
+        for store, g in hp.groupby("store"):
+            sm = mm[mm.store == store]
+            cells = [f"{sm[sm.platform == p].hyper_id.nunique() / len(g):.0%}" for p in hplats]
+            rows.append([store, f"{len(g):,}", *cells, f"{sm.hyper_id.nunique() / len(g):.0%}"])
+        html_table(["Hypermarket", "Grocery products", *[dot(p) for p in hplats], "On any app"], rows,
+                   num_cols=tuple(range(1, 3 + len(hplats))))
+        st.caption("Share of each hypermarket's grocery catalogue we could find on each app. Apps carry a much "
+                   "smaller range, so most hypermarket products are not sold online at all. Matching by name "
+                   "misses some products, so treat these shares as a lower bound.")
+
+        # ---- 5. product table
+        st.subheader("5. Product by product")
+        w = mm.pivot_table(index="hyper_id", columns="platform", values="price", aggfunc="min").reindex(columns=hplats)
+        t = hp.set_index("hyper_id").join(w, how="inner")
+        lo_app = t[hplats].min(axis=1)
+        t["cheapest_app"] = [", ".join(p for p in hplats if pd.notna(r[p]) and r[p] <= lo + TOL)
+                             for (_, r), lo in zip(t.iterrows(), lo_app)]
+        t["premium"] = (lo_app / t.price - 1) * 100
+        t["m_hyper"] = (1 - t.cost / t.price) * 100
+        t["m_app"] = (1 - t.cost / lo_app) * 100
+        c1, c2, c3, c4 = st.columns([1.8, 0.8, 1.2, 1.6])
+        q = c1.text_input("Search", key="hv_q", placeholder="e.g. nido, tide, almarai")
+        stv = c2.selectbox("Hypermarket", ["Both", *sorted(t.store.unique())], key="hv_s")
+        gv = c3.selectbox("Category", ["All categories", *[g for g in GROUPS if g in set(t.group)]], key="hv_g")
+        sv = c4.selectbox("Show", ["All", "Apps cheaper than the hypermarket", "Apps 20%+ dearer",
+                                   "Wholesale cost known"], key="hv_show")
+        v = t
+        for wd in q.split():
+            v = v[v["name"].str.contains(wd, case=False, na=False, regex=False)]
+        if stv != "Both":
+            v = v[v.store == stv]
+        if gv != "All categories":
+            v = v[v.group == gv]
+        if sv.startswith("Apps cheaper"):
+            v = v[v.premium < 0]
+        elif sv.startswith("Apps 20%"):
+            v = v[v.premium >= 20]
+        elif sv.startswith("Wholesale"):
+            v = v[v.cost.notna()]
+        st.caption(f"{len(v):,} hypermarket products also sold on an app · hypermarket prices from "
+                   f"{', '.join(sorted(hp.as_of.unique()))} · app prices from {pd.to_datetime(hm.day.max()):%d %B %Y} "
+                   "· KD")
+        out = v.reset_index()[["name", "store", "group", "price", "cost", *hplats, "cheapest_app", "premium",
+                               "m_hyper", "m_app"]]
+        st.dataframe(out, hide_index=True, width="stretch", height=520, column_config={
+            "name": st.column_config.TextColumn("Hypermarket product", width="large"), "store": "Hypermarket",
+            "group": "Category", "price": st.column_config.NumberColumn("Hypermarket price", format="%.3f"),
+            "cost": st.column_config.NumberColumn("Wholesale cost", format="%.3f"),
+            **{p: st.column_config.NumberColumn(p, format="%.3f") for p in hplats},
+            "cheapest_app": "Cheapest app",
+            "premium": st.column_config.NumberColumn("Cheapest app vs hypermarket", format="%+.0f%%"),
+            "m_hyper": st.column_config.NumberColumn("Hypermarket margin", format="%.0f%%"),
+            "m_app": st.column_config.NumberColumn("Cheapest app margin", format="%.0f%%")})
+        st.download_button("Download this list (CSV)", out.to_csv(index=False).encode("utf-8-sig"),
+                           "hypermarket-vs-online.csv", "text/csv")
 
 # ================================================================ compare products
 with products:

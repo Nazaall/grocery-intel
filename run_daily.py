@@ -117,6 +117,11 @@ def main():
         plan_match.run()
     except Exception as e:
         results["plan matching"] = f"error: {e}"
+    try:  # hypermarket catalogues vs the apps
+        import hyper_match
+        hyper_match.run()
+    except Exception as e:
+        results["hypermarket matching"] = f"error: {e}"
     problems = health(results)
     summary = ", ".join(f"{k}: {v}" for k, v in results.items())
     if problems:
