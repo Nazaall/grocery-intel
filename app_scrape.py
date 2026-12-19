@@ -47,8 +47,22 @@ def fetch(req):
     return r.json()
 
 
-def _get(url, headers, params=None):
-    r = requests.get(url, headers=headers, params=params, timeout=40)
+def _get(url, headers, params=None, tries=5):
+    """GET with retries: a dropped connection, a timeout or a 5xx/429 is retried with growing waits
+    (10, 20, 40, 80 s) instead of failing the whole store."""
+    for attempt in range(tries):
+        try:
+            r = requests.get(url, headers=headers, params=params, timeout=40)
+            if r.status_code not in (429, 500, 502, 503, 504) or attempt == tries - 1:
+                break
+            why = f"HTTP {r.status_code}"
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == tries - 1:
+                raise
+            why = type(e).__name__
+        wait = 10 * 2 ** attempt
+        print(f"  ! {why} from {url.split('?')[0]}, retrying in {wait}s ({attempt + 1}/{tries - 1})", flush=True)
+        time.sleep(wait)
     if r.status_code in (401, 403):
         raise RuntimeError(f"{r.status_code} from {url.split('?')[0]}: the app token in .env has probably "
                            "expired. Re-capture it (see README, 'Refreshing app tokens').")
