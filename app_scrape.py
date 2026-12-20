@@ -216,6 +216,7 @@ def run(apps, debug=False, delay=1.5):
     results = {}
     for app in apps:
         name = app.get("store", app["platform"].lower())
+        t0 = time.time()
         try:
             n = scrape_app(app, day, debug, delay)
             db.log_run(day, app["platform"], name, n, "ok" if n else "empty")
@@ -224,6 +225,7 @@ def run(apps, debug=False, delay=1.5):
             db.log_run(day, app["platform"], name, 0, "error", str(e))
             results[name] = f"error: {e}"
             print(f"  ! {name} failed: {e}")
+        print(f"[{app['platform']}/{name}] took {(time.time() - t0) / 60:.1f} min", flush=True)
     return results
 
 

@@ -332,17 +332,20 @@ def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay, r
         except RuntimeError as e:
             if "Cloudflare" in str(e):
                 raise
-            failed.append(sub); print(f"  ! {top} / {sub} skipped: {e}"); continue
+            failed.append(sub); print(f"  ! [{platform}] {top} / {sub} skipped: {e}"); continue
         except Exception as e:  # one bad subcategory should not lose the rest of the store
-            failed.append(sub); print(f"  ! {top} / {sub} skipped: {str(e)[:150]}"); continue
+            failed.append(sub); print(f"  ! [{platform}] {top} / {sub} skipped: {str(e)[:150]}"); continue
         more = f", +{extra} beyond pageCount from {probes} extra page request(s)"
-        print(f"  [{n}/{len(targets)}] {top} / {sub}: {got} {'new ' if top in extra_names else ''}products "
+        print(f"  [{platform}] [{n}/{len(targets)}] {top} / {sub}: {got} {'new ' if top in extra_names else ''}products "
               f"({page_count} pages{more})")
     if failed:
         print(f"  {len(failed)} subcategories failed: {', '.join(failed)} (re-run with --resume to retry)")
         if len(failed) > len(targets) / 3:
             raise RuntimeError(f"{len(failed)} of {len(targets)} subcategories failed")
     return len(saved_ids(day, store_name))  # whole day, including parts saved by an earlier run
+
+
+BLOCKED_TYPES = {"image", "font", "media"}
 
 
 def scrape_store(ctx, store, day, debug, max_pages, delay, resume=False):
@@ -358,6 +361,10 @@ def scrape_store(ctx, store, day, debug, max_pages, delay, resume=False):
 
     page = ctx.new_page()
     page.on("response", on_response)
+    # Product data comes in the page's own JSON; pictures, fonts and video are not needed. Scripts (and so
+    # Cloudflare's check), stylesheets and data requests still load normally.
+    page.route("**/*", lambda route: route.abort() if route.request.resource_type in BLOCKED_TYPES
+               else route.continue_())
     print(f"[{platform}/{store_name}] opening {url}")
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
     if not wait_for_challenge(page):
@@ -451,6 +458,7 @@ def run(stores, debug=False, headed=True, max_pages=5000, delay=2.5, resume=Fals
     with sync_playwright() as p:
         ctx = open_context(p, headed)
         for s in stores:
+            t0 = time.time()
             try:
                 n = scrape_store(ctx, s, day, debug, max_pages, delay, resume)
                 db.log_run(day, s["platform"], s["name"], n, "ok" if n else "empty")
@@ -460,6 +468,7 @@ def run(stores, debug=False, headed=True, max_pages=5000, delay=2.5, resume=Fals
                 db.log_run(day, s["platform"], s["name"], 0, "error", str(e))
                 results[s["name"]] = f"error: {e}"
                 print(f"  ! {s['name']} failed: {e}")
+            print(f"[{s['platform']}/{s['name']}] took {(time.time() - t0) / 60:.1f} min")
         ctx.close()
     print("done")
     return results

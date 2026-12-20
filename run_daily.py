@@ -83,6 +83,30 @@ def single_instance():
     return f  # keep it open: the lock is released when the process ends
 
 
+def collect(stores, apps):
+    """Talabat (browser) and the apps (APIs + emulator) hit different sites, so collect them at the same
+    time, each at its usual pace. Returns once both are done: matching needs every platform."""
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = []
+    if stores:
+        jobs.append(("talabat", lambda: scrape.run(stores, resume=True)))  # continues if re-run the same day
+    if apps:
+        jobs.append(("apps", lambda: app_scrape.run(apps)))
+    t0, results = dt.datetime.now(), {}
+    with ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
+        futures = {name: pool.submit(fn) for name, fn in jobs}
+        for name, f in futures.items():
+            try:
+                results.update(f.result())
+            except Exception as e:  # a crash outside the per-store handling: mark that side's stores failed
+                names = [s["name"] for s in stores] if name == "talabat" else \
+                    [a.get("store", a["platform"].lower()) for a in apps]
+                results.update({n: f"error: {e}" for n in names})
+                print(f"  ! {name} collection crashed: {e}")
+    print(f"collection took {(dt.datetime.now() - t0).total_seconds() / 60:.1f} min in total")
+    return results
+
+
 def main():
     import sys
     # the log is not UTF-8 by default on Windows; line buffering so scrape.log shows progress live
@@ -102,11 +126,7 @@ def main():
         return
     print(f"===== {dt.datetime.now():%Y-%m-%d %H:%M} daily run: "
           f"{', '.join([s['name'] for s in stores] + [a.get('store', a['platform']) for a in apps])}")
-    results = {}
-    if stores:
-        results.update(scrape.run(stores, resume=True))  # continues if re-run the same day
-    if apps:
-        results.update(app_scrape.run(apps))
+    results = collect(stores, apps)
     try:  # pair up the same products across platforms for the dashboard
         import matching
         matching.run()
