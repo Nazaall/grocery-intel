@@ -275,8 +275,14 @@ def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay, r
     seen, loads, failed = set(), 0, []
     for n, (top, sub, path) in enumerate(targets, 1):
         page_no, page_count, got = 1, 1, 0
+        # pageCount is not always right: past the last reported page, keep asking for the next one
+        # until a page is short (< 20 items) or brings only products we have already seen.
+        probing, extra, probes = False, 0, 0
         try:
-            while page_no <= page_count:
+            while True:
+                if page_no > page_count:
+                    probing = True
+                    probes += 1
                 if loads >= max_pages:
                     print(f"  stopped at --max-pages {max_pages}")
                     return len(seen)
@@ -294,33 +300,44 @@ def scrape_talabat_tree(page, store, categories, day, debug, max_pages, delay, r
                     page.wait_for_timeout(5000)
                 items_data = (state or {}).get("itemsData") or {}
                 items = items_data.get("items") or []
-                page_count = items_data.get("pageCount") or 1
+                if not probing:
+                    page_count = max(page_count, items_data.get("pageCount") or 1)
                 if debug:
                     DEBUG_DIR.mkdir(exist_ok=True)
                     (DEBUG_DIR / f"{store_name}_{n:03d}_{page_no}.json").write_text(json.dumps(state)[:5_000_000])
     
                 now = dt.datetime.now().isoformat(timespec="seconds")
                 known = saved_ids(day, store_name) if top in extra_names else set()
+                if probing:
+                    ids = {normalise(it, sub)["product_id"] for it in items}
+                    if not ids or ids <= seen | known:   # nothing new: the real end of the list
+                        break
                 out = []
                 for it in items:
                     r = normalise(it, sub)
                     if not r["name"] or r["price"] is None:
                         continue
                     r["category"] = top
-                    if r["product_id"] in known:
+                    if r["product_id"] in known or (probing and r["product_id"] in seen):
                         continue
                     out.append(dict(r, day=day, platform=platform, store=store_name, url=purl, scraped_at=now))
                     seen.add(r["product_id"])
                 db.save_prices(out)
                 got += len(out)
+                if probing:
+                    extra += len(out)
                 page_no += 1
+                if probing and len(items) < 20:   # a short page past pageCount is the real last one
+                    break
         except RuntimeError as e:
             if "Cloudflare" in str(e):
                 raise
             failed.append(sub); print(f"  ! {top} / {sub} skipped: {e}"); continue
         except Exception as e:  # one bad subcategory should not lose the rest of the store
             failed.append(sub); print(f"  ! {top} / {sub} skipped: {str(e)[:150]}"); continue
-        print(f"  [{n}/{len(targets)}] {top} / {sub}: {got} {'new ' if top in extra_names else ''}products ({page_count} pages)")
+        more = f", +{extra} beyond pageCount from {probes} extra page request(s)"
+        print(f"  [{n}/{len(targets)}] {top} / {sub}: {got} {'new ' if top in extra_names else ''}products "
+              f"({page_count} pages{more})")
     if failed:
         print(f"  {len(failed)} subcategories failed: {', '.join(failed)} (re-run with --resume to retry)")
         if len(failed) > len(targets) / 3:
