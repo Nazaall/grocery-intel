@@ -117,8 +117,17 @@ def main():
         plan_match.run()
     except Exception as e:
         results["plan matching"] = f"error: {e}"
-    try:  # hypermarket catalogues vs the apps
+    try:  # hypermarket catalogues vs the apps; each store's website is re-collected once a week
         import hyper_match
+        import hyper_scrape
+        stale = [k for k in hyper_scrape.STORES
+                 if (f := hyper_scrape.newest(k)) is None
+                 or (dt.date.today() - dt.date.fromisoformat(f.stem.split("_")[-1])).days >= 7]
+        if stale:
+            got = hyper_scrape.run(stale)
+            results.update({f"hypermarket {k}": v for k, v in got.items()})
+            if any(isinstance(v, int) for v in got.values()):
+                hyper_match.import_hyper()
         hyper_match.run()
     except Exception as e:
         results["hypermarket matching"] = f"error: {e}"

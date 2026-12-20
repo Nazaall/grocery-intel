@@ -11,3 +11,4 @@ apks/
 capture/
 exports/
 run_daily.lock
+hyper_data/

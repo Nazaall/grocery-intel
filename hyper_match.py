@@ -1,10 +1,11 @@
 """
 Hypermarket catalogues vs the online apps.
 
-    python hyper_match.py --import      # load the hypermarket files from Downloads (once, or when they change)
+    python hyper_match.py --import      # load the newest hypermarket catalogues (after hyper_scrape.py)
     python hyper_match.py               # match them against the latest full day of app prices
 
-Sources (in Downloads), each store's own website:
+Sources: the newest hyper_data/<store>_<date>.csv written by hyper_scrape.py (in-stock products only).
+If a store has none yet, the earlier one-off files in Downloads are used:
   Lulu    lulu_kuwait_prices_2026-11-29.csv                 food cupboard, fresh food, household
   Sultan  sultan_center_own_site_prices_2026-12-01.csv      (size column appended to the name)
   City    city_hypermarket_own_site_prices_2026-12-01.csv   grocery + fresh food, in stock only, barcodes
@@ -24,6 +25,7 @@ import pandas as pd
 from sqlalchemy import text
 
 import db
+import hyper_scrape
 import matching
 from categories import group_of
 
@@ -47,10 +49,23 @@ def _frame(store, x, name, category, url, barcode, as_of):
                          "barcode": barcode, "url": url, "as_of": as_of, "cost": None, "cost_source": None})
 
 
+def _scraped(store):
+    """The newest hyper_scrape.py file for a store (in stock only), or None."""
+    f = hyper_scrape.newest(store.lower())
+    if f is None:
+        return None
+    x = pd.read_csv(f, encoding="utf-8-sig", dtype={"barcode": str})
+    x = x[x.in_stock.astype(str).str.lower() == "true"].drop_duplicates(["name", "price", "url"])
+    print(f"  {store}: {f.name}, {len(x):,} in stock")
+    return x.drop(columns="in_stock").assign(cost=None, cost_source=None)
+
+
 def _lulu():
-    x = _read("Lulu").drop_duplicates("product_url")
-    out = _frame("Lulu", x, x.product_name, x.category.str.split(" / ").str[-1], x.product_url, None,
-                 x.scraped_at.str[:10])
+    out = _scraped("Lulu")
+    if out is None:
+        x = _read("Lulu").drop_duplicates("product_url")
+        out = _frame("Lulu", x, x.product_name, x.category.str.split(" / ").str[-1], x.product_url, None,
+                     x.scraped_at.str[:10])
     # wholesale cost per Lulu pack, joined by Lulu product id
     w = pd.read_excel(DL / "wholesale_vs_lulu.xlsx", sheet_name="Wholesale vs Lulu Margin")
     m = w["Margin % (on Lulu price)"]
@@ -58,12 +73,18 @@ def _lulu():
     w = w.assign(cost=w["Lulu Price (KWD, after discount)"] * (1 - w["Margin % (on Lulu price)"]),
                  pid=w["Lulu Product URL"].str.extract(r"/p/([^/]+)/?")[0])
     w = w.dropna(subset=["pid"]).drop_duplicates("pid").set_index("pid")
-    out["cost"] = x.product_id.map(w.cost).round(3).values
-    out["cost_source"] = x.product_id.map(w["Wholesale Source"] + ": " + w["Wholesale Item"]).values
+    pid = out.url.str.extract(r"/p/([^/]+)/?")[0].str.lower().str.replace("_", "-")
+    w.index = w.index.str.lower().str.replace("_", "-")
+    w = w[~w.index.duplicated()]
+    out["cost"] = pid.map(w.cost).round(3).values
+    out["cost_source"] = pid.map(w["Wholesale Source"] + ": " + w["Wholesale Item"]).values
     return out
 
 
 def _sultan():
+    out = _scraped("Sultan")
+    if out is not None:
+        return out
     x = _read("Sultan").drop_duplicates("product_key")
     size = x["size"].fillna("")
     # append the size unless the name already ends with it
@@ -73,6 +94,9 @@ def _sultan():
 
 
 def _city():
+    out = _scraped("City")
+    if out is not None:
+        return out
     x = _read("City").drop_duplicates("product_url")
     x = x[(x.in_stock == "yes") & x.category_path.str.match(r"(Grocery|Fresh Food)")]
     x = x[~x.category_path.str.contains("Fragrances|Health & Beauty", regex=True)]
@@ -81,6 +105,9 @@ def _city():
 
 
 def _grand():
+    out = _scraped("Grand")
+    if out is not None:
+        return out
     x = _read("Grand").drop_duplicates(["product_name", "price_kwd"])
     cat = x.category.where(x.category != "(search)").str.split(" > ").str[-1]
     return _frame("Grand", x, x.product_name, cat, None, x.barcode, x.scraped_on)
